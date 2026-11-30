@@ -1,5 +1,7 @@
 # Fixed Income Relative Value Screener
 
+[![tests](https://github.com/bettuzzim/fixed-income-relative-value/actions/workflows/tests.yml/badge.svg)](https://github.com/bettuzzim/fixed-income-relative-value/actions/workflows/tests.yml)
+
 Systematic relative-value analysis across a live universe of approximately 30 exchange-traded fixed-income funds — U.S. Treasuries, TIPS, investment-grade and high-yield corporates, credit alternatives (bank loans, preferred securities, convertibles), emerging market debt, international and municipal bonds. The tool ranks the universe by risk-adjusted yield and identifies which segments are trading rich or cheap both against their own history and against the live Treasury curve today.
 
 The analysis is fully data-driven and pulls from **two independent live sources**: no assumptions are hard-coded. Every execution retrieves current ETF prices and dividend distributions from Yahoo Finance, the live U.S. Treasury par curve from FRED, and recomputes all metrics from source.
@@ -42,6 +44,15 @@ python main.py
 ```
 
 Requires an active internet connection. Individual ticker failures (e.g., transient rate limiting) are handled gracefully and excluded without interrupting the run. If a data source is entirely unreachable, the pipeline falls back to a clearly labeled synthetic sample so the codebase remains reviewable end-to-end.
+
+## Testing
+
+```bash
+pip install -r requirements.txt
+pytest
+```
+
+The test suite (`tests/`) covers the bond pricing math and analysis logic exhaustively — par pricing, the price/yield relationship, yield-to-maturity round-tripping, Macaulay/modified duration, treasury curve interpolation, and the yield-per-vol ranking in `analysis.py` — all against synthetic, hand-verifiable inputs. Live data-fetching functions (`load_etf_data`'s and `load_treasury_curve`'s network paths) are excluded from unit tests since they depend on Yahoo Finance and FRED being reachable; they are exercised manually by running `main.py`.
 
 ## Output
 
