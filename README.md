@@ -2,6 +2,22 @@
 
 [![tests](https://github.com/bettuzzim/fixed-income-relative-value/actions/workflows/tests.yml/badge.svg)](https://github.com/bettuzzim/fixed-income-relative-value/actions/workflows/tests.yml)
 
+## Results at a glance
+
+Numbers below come from a run of `main.py` on live data (FRED weekly history through 2026-11-27; ETF data as of the same run).
+
+| Metric | Value |
+|---|---|
+| 2s10s spread (10y minus 2y), latest | +25 bp |
+| Longest inversion since 2005 | Jul 2022 to Aug 2024: 112 weeks (about 26 months), trough -106 bp (Jun 2023) |
+| Worst ETF under a +200 bp parallel shock | TLT, about -27% (duration 16.5y, convexity-adjusted) |
+| Best yield per unit of volatility | SGOV, 16.8 (cash-like T-bill fund); next: FLOT 3.1, VTIP 2.5 |
+| Widest spread to duration-matched Treasury | SHYG, +252 bp (yield 7.21% vs 4.69% on the curve at 2.0y); widest negative: CWB, -286 bp |
+
+![U.S. Treasury yield-curve surface, 2005 to present](outputs/yield_curve_surface.png)
+
+Interactive charts: https://bettuzzim.github.io/fixed-income-relative-value/
+
 Systematic relative-value analysis across a live universe of approximately 30 exchange-traded fixed-income funds — U.S. Treasuries, TIPS, investment-grade and high-yield corporates, credit alternatives (bank loans, preferred securities, convertibles), emerging market debt, international and municipal bonds. The tool ranks the universe by risk-adjusted yield and identifies which segments are trading rich or cheap both against their own history and against the live Treasury curve today.
 
 The analysis is fully data-driven and pulls from **two independent live sources**: no assumptions are hard-coded. Every execution retrieves current ETF prices and dividend distributions from Yahoo Finance, the live U.S. Treasury par curve from FRED, and recomputes all metrics from source.
@@ -18,22 +34,30 @@ The analysis is fully data-driven and pulls from **two independent live sources*
 
 3. **Ranking** — the universe is ordered by yield per unit of volatility, a risk-adjusted compensation measure applied consistently across heterogeneous segments.
 
-4. **Supplementary module** — a standalone discounted-cash-flow bond calculator (`src/bond_pricer.py`) values a hypothetical bond using a live long-term Treasury yield as the discount-rate proxy.
+4. **Curve history and rate-shock scenarios** — the weekly par curve since 2005 (all FRED tenors) feeds a 3D yield-curve surface and a 2s10s spread chart with NBER recession shading (`USREC`); inversion spans (10y minus 2y below zero for at least 4 consecutive weeks) and their length and depth are measured from the data. Separately, each ETF's price response to six rate shocks is estimated from its duration bucket (see "Scenario model" below).
+
+5. **Supplementary module** — a standalone discounted-cash-flow bond calculator (`src/bond_pricer.py`) values a hypothetical bond using a live long-term Treasury yield as the discount-rate proxy.
 
 ## Project structure
 
 ```
 fixed-income-relative-value/
 ├── main.py                  # pipeline orchestration
+├── app.py                   # Streamlit dashboard
 ├── requirements.txt
+├── docs/                    # GitHub Pages site: index.html + interactive plotly HTML
 ├── src/
 │   ├── etf_universe.py      # ETF universe, segment families, duration buckets
 │   ├── treasury_curve.py    # live Treasury par curve (FRED) + interpolation
 │   ├── data_loader.py       # ETF data acquisition, yield and volatility computation
 │   ├── analysis.py          # ranked summary + spread-to-curve construction
-│   ├── viz.py                # chart generation (shared style, fixed color system)
+│   ├── viz.py                # static matplotlib charts (shared style, fixed color system)
+│   ├── curve_history.py     # weekly Treasury curve 2005+ and USREC (FRED), 2s10s and inversion helpers
+│   ├── scenarios.py         # rate-shock math: duration + convexity proxy, curve-shape shocks
+│   ├── viz_interactive.py   # plotly charts: 3D yield surface, 2s10s history, scenario heatmap
 │   └── bond_pricer.py       # standalone DCF / YTM / duration calculator
-└── outputs/                  # generated charts (created at runtime)
+├── tests/                   # pytest suite (offline, synthetic inputs)
+└── outputs/                  # generated PNG charts (created at runtime)
 ```
 
 ## Execution
@@ -52,7 +76,7 @@ pip install -r requirements.txt
 pytest
 ```
 
-The test suite (`tests/`) covers the bond pricing math and analysis logic exhaustively — par pricing, the price/yield relationship, yield-to-maturity round-tripping, Macaulay/modified duration, treasury curve interpolation, and the yield-per-vol ranking in `analysis.py` — all against synthetic, hand-verifiable inputs. Live data-fetching functions (`load_etf_data`'s and `load_treasury_curve`'s network paths) are excluded from unit tests since they depend on Yahoo Finance and FRED being reachable; they are exercised manually by running `main.py`.
+The test suite (`tests/`) covers the bond pricing math, the scenario math (sign, convexity asymmetry, zero shock, floating-rate funds, curve-shape interpolation), the 2s10s and inversion-detection helpers, and analysis logic exhaustively — par pricing, the price/yield relationship, yield-to-maturity round-tripping, Macaulay/modified duration, treasury curve interpolation, and the yield-per-vol ranking in `analysis.py` — all against synthetic, hand-verifiable inputs. Live data-fetching functions (`load_etf_data`'s and `load_treasury_curve`'s network paths) are excluded from unit tests since they depend on Yahoo Finance and FRED being reachable; they are exercised manually by running `main.py`.
 
 ## Output
 
@@ -80,6 +104,34 @@ An interactive Streamlit dashboard (`app.py`) sits on top of the same pipeline �
 streamlit run app.py
 ```
 
+## Interactive charts
+
+Published at https://bettuzzim.github.io/fixed-income-relative-value/ (source in `docs/`, rebuilt by `python main.py`):
+
+- **Yield-curve surface** — maturity x date x yield, monthly averages of the weekly data since 2005. For display only, each month's curve is linearly interpolated onto an even grid in the square root of maturity, so the short end gets room and the surface renders continuously; every observed tenor is kept exactly, and no analysis uses the interpolated points.
+- **2s10s history** — recession shading from FRED `USREC`; the longest inversion is annotated with its computed length and trough.
+- **Rate-shock heatmap** — estimated ETF price change by scenario, rows sorted by duration.
+
+![2s10s spread history](outputs/spread_2s10s.png)
+
+![Rate-shock heatmap](outputs/rate_shock_heatmap.png)
+
+PNG export uses `kaleido` (needs a local Chrome/Chromium); if it is unavailable the HTML files are still written. If FRED is unreachable, the history charts are skipped with a message and the rest of the pipeline continues.
+
+## Scenario model (`src/scenarios.py`)
+
+For each fund, with yield shock `dy` (decimal):
+
+```
+price change ~= -D * dy + 0.5 * C * dy^2,   C = D * (D + 1)
+```
+
+- `D` is the fund's approximate duration bucket from `etf_universe.py`.
+- The convexity proxy `D * (D + 1)` (years squared) approximates a zero-coupon bond's `T(T+1)/(1+y)^2`; for a 10-year par coupon bond it gives about 72 against a true value near 75. It is bucket-based, not a fund-level figure. It guarantees the expected asymmetry: a -100 bp move gains more than a +100 bp move loses.
+- Scenarios: parallel -200, -100, +100, +200 bp; bear steepener (0 bp at durations of 2 years or less, +100 bp at 10 years or more, linear between); bull flattener (-25 bp short, -100 bp long, same interpolation). Mapping duration to a point on the curve is a simplification of key-rate durations.
+
+Limitations specific to this model: duration buckets are rounded factsheet figures, not live values; credit spreads are held constant (high-yield and EM funds typically widen when rates rise sharply, so the true downside there differs); callable and prepayable assets (agency MBS, preferreds, some corporates) have negative convexity that this proxy does not capture; local-currency and international funds also carry FX risk; TIPS are shown as if real and nominal yields moved together; carry, fees and tracking error are ignored. The output is a first-order sensitivity estimate, not a forecast.
+
 ## Methodology notes and limitations
 
 - **ETF distribution yield as a proxy for yield-to-maturity.** Trailing twelve-month distribution yield is a standard practitioner approximation, but it reflects dividends already paid rather than the fund's current portfolio yield-to-maturity, and can be distorted by special distributions or portfolio turnover. Provider-reported SEC yield or YTM would be more precise where reliably available.
@@ -92,7 +144,7 @@ streamlit run app.py
 
 ## Tech stack
 
-Python · pandas · numpy · yfinance · FRED (public CSV) · matplotlib · streamlit · plotly
+Python · pandas · numpy · yfinance · FRED (public CSV) · matplotlib · plotly (+ kaleido) · streamlit
 
 ## Author
 

@@ -13,7 +13,10 @@ End-to-end pipeline:
      percentile versus its own trailing history, and its spread to the
      duration-matched Treasury yield today
   4. Rank the universe by yield-per-unit-of-volatility
-  5. Save four charts and print the ranked summary
+  5. Save four static charts and print the ranked summary
+  6. Build the interactive charts (docs/ HTML + outputs/ PNG): 3D Treasury
+     yield-curve surface since 2005, 2s10s spread history with recessions,
+     and a rate-shock scenario heatmap for the ETF universe
 
 Also demonstrates the standalone DCF bond calculator (src/bond_pricer.py)
 on one worked example using the live 20y+ Treasury ETF's yield as a
@@ -30,9 +33,16 @@ from src.analysis import build_summary
 from src.viz import (plot_yield_vs_vol, plot_yield_percentile,
                       plot_treasury_curve, plot_spread_to_treasury)
 from src.bond_pricer import fair_value, macaulay_duration
+from src.curve_history import load_curve_history
+from src.scenarios import scenario_table
+from src.viz_interactive import (plot_yield_surface, plot_2s10s,
+                                  plot_scenario_heatmap, inversion_summary)
 
-OUTPUT_DIR = os.path.join(os.path.dirname(__file__), "outputs")
+ROOT = os.path.dirname(os.path.abspath(__file__))
+OUTPUT_DIR = os.path.join(ROOT, "outputs")
+DOCS_DIR = os.path.join(ROOT, "docs")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
+os.makedirs(DOCS_DIR, exist_ok=True)
 
 
 def main():
@@ -64,6 +74,38 @@ def main():
     p2 = os.path.join(OUTPUT_DIR, "yield_percentile.png")
     plot_yield_percentile(df, p2)
     print(f"Saved: {p2}")
+
+    print("\n### STEP 5 — Interactive charts: curve history and rate-shock scenarios ###")
+    try:
+        hist, recession = load_curve_history()
+    except Exception as e:
+        hist = None
+        print(f"[curve_history] FRED history unavailable ({type(e).__name__}: {e}). "
+              f"Skipping the yield surface and 2s10s charts.")
+    if hist is not None:
+        plot_yield_surface(hist, os.path.join(DOCS_DIR, "yield_curve_surface.html"),
+                           os.path.join(OUTPUT_DIR, "yield_curve_surface.png"))
+        plot_2s10s(hist, recession, os.path.join(DOCS_DIR, "spread_2s10s.html"),
+                   os.path.join(OUTPUT_DIR, "spread_2s10s.png"))
+        inv = inversion_summary(hist)
+        spread_now = (hist[10.0] - hist[2.0]).iloc[-1]
+        print(f"2s10s latest ({hist.index[-1]:%Y-%m-%d}): {spread_now * 100:+.0f} bp")
+        if inv:
+            print(f"Longest 2s10s inversion: {inv['start']:%Y-%m-%d} to {inv['end']:%Y-%m-%d}, "
+                  f"{inv['weeks']} weeks, trough {inv['min_spread'] * 100:.0f} bp")
+        print("Saved: docs/yield_curve_surface.html, docs/spread_2s10s.html (+ PNGs in outputs/)")
+
+    # Scenario heatmap uses only the universe's duration buckets, so it
+    # does not depend on the FRED history.
+    durations = dict(zip(df["ticker"], df["approx_duration_yrs"]))
+    table = scenario_table(durations)
+    labels = {t: f"{t} ({durations[t]:.1f}y)" for t in table.index}
+    plot_scenario_heatmap(table, os.path.join(DOCS_DIR, "rate_shock_heatmap.html"),
+                          os.path.join(OUTPUT_DIR, "rate_shock_heatmap.png"), labels)
+    worst = table["+200bp parallel"].idxmin()
+    print(f"Worst ETF under +200bp parallel: {worst} "
+          f"({table.loc[worst, '+200bp parallel']:+.1f}%)")
+    print("Saved: docs/rate_shock_heatmap.html (+ PNG in outputs/)")
 
     print("\n### Bonus — DCF bond calculator, worked example ###")
     print("(Standalone utility: values a hypothetical bond using a live")
